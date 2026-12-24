@@ -1,209 +1,216 @@
+
 const express = require("express");
 const { z } = require("zod");
+const prisma = require("./db");
+const authRoutes = require("./authRoutes");
+const authMiddleware = require("./middleware/authMiddleware");
+
 const app = express();
 const PORT = 3000;
 
-// Middleware
+// Global middleware
 app.use(express.json());
 
+// Authentication routes
+app.use("/api/auth", authRoutes);
+
+// Protect all task routes
+app.use("/api/tasks", authMiddleware);
+
+// Task validation schema
 const taskSchema = z.object({
     title: z.string().trim().min(1, "Task title is required"),
     description: z.string().optional().default(""),
     completed: z.boolean().optional().default(false)
 });
-const updateTaskSchema = taskSchema.partial();
 
-// In-memory task storage
-let tasks = [
-    {
-        id: 1,
-        title: "Learn Node.js",
-        description: "Understand backend development",
-        completed: false
-    },
-    {
-        id: 2,
-        title: "Learn Express.js",
-        description: "Build REST APIs using Express",
-        completed: true
-    },
-    {
-        id: 3,
-        title: "Practice JavaScript",
-        description: "Practice arrays and objects",
-        completed: false
-    }
-];
+// Partial schema for updating tasks
+const updateTaskSchema = taskSchema.partial();
 
 // Home route
 app.get("/", (req, res) => {
     res.send("Task Management API is running!");
 });
 
-app.get("/api/tasks", (req, res) => {
+// GET all tasks belonging to logged-in user
+app.get("/api/tasks", async (req, res) => {
+    try {
+        const tasks = await prisma.task.findMany({
+            where: {
+                userId: req.user.id
+            },
+            orderBy: {
+                createdAt: "desc"
+            }
+        });
 
-    // Get completed value from query parameter
-    const completed = req.query.completed;
+        res.json(tasks);
 
-    // Initially, consider all tasks
-    let filteredTasks = tasks;
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to fetch tasks"
+        });
+    }
+});
 
-    // Check whether completed parameter is provided
-    if (completed !== undefined) {
+// GET a single task by ID
+app.get("/api/tasks/:id", async (req, res) => {
+    try {
+        const id = Number(req.params.id);
 
-        // Validate query parameter
-        if (completed !== "true" && completed !== "false") {
+        if (!Number.isInteger(id) || id <= 0) {
             return res.status(400).json({
-                success: false,
-                message: "Completed must be true or false"
+                message: "Invalid task ID"
             });
         }
 
-        // Filter tasks based on completion status
-        filteredTasks = tasks.filter(
-            task => task.completed === (completed === "true")
-        );
-    }
+        const task = await prisma.task.findFirst({
+            where: {
+                id,
+                userId: req.user.id
+            }
+        });
 
-    // Send response
-    res.status(200).json({
-        success: true,
-        message: "Tasks retrieved successfully",
-        data: filteredTasks
-    });
+        if (!task) {
+            return res.status(404).json({
+                message: "Task not found"
+            });
+        }
 
-});
+        res.json(task);
 
-// GET task by ID
-app.get("/api/tasks/:id", (req, res) => {
-    const taskId = Number(req.params.id);
-
-    const task = tasks.find((t) => t.id === taskId);
-
-    if (!task) {
-        return res.status(404).json({
-            success: false,
-            message: "Task not found"
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to fetch task"
         });
     }
-
-    res.status(200).json({
-        success: true,
-        message: "Task retrieved successfully",
-        data: task
-    });
 });
 
+// POST a new task
+app.post("/api/tasks", async (req, res) => {
+    try {
+        const result = taskSchema.safeParse(req.body);
 
+        if (!result.success) {
+            return res.status(400).json({
+                errors: result.error.issues
+            });
+        }
 
-// POST - Create a new task
-app.post("/api/tasks", (req, res) => {
+        const task = await prisma.task.create({
+            data: {
+                ...result.data,
+                userId: req.user.id
+            }
+        });
 
-    // Validate incoming request data
-    const validation = taskSchema.safeParse(req.body);
+        res.status(201).json(task);
 
-    // Check whether validation failed
-    if (!validation.success) {
-        return res.status(400).json({
-            success: false,
-            message: validation.error.issues[0].message
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to create task"
         });
     }
-
-    // Get validated data
-    const { title, description, completed } = validation.data;
-
-    // Create a new task
-    const newTask = {
-        id: tasks.length > 0
-            ? Math.max(...tasks.map(task => task.id)) + 1
-            : 1,
-        title,
-        description,
-        completed
-    };
-
-    // Store the task
-    tasks.push(newTask);
-
-    // Send success response
-    res.status(201).json({
-        success: true,
-        message: "Task created successfully",
-        data: newTask
-    });
-
 });
 
-// PUT - Update an existing task
-app.put("/api/tasks/:id", (req, res) => {
+// PUT update an existing task
+app.put("/api/tasks/:id", async (req, res) => {
+    try {
+        const id = Number(req.params.id);
 
-    // Get task ID from URL
-    const taskId = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({
+                message: "Invalid task ID"
+            });
+        }
 
-    // Find the task
-    const task = tasks.find((t) => t.id === taskId);
+        const result = updateTaskSchema.safeParse(req.body);
 
-    // Check whether task exists
-    if (!task) {
-        return res.status(404).json({
-            success: false,
-            message: "Task not found"
+        if (!result.success) {
+            return res.status(400).json({
+                errors: result.error.issues
+            });
+        }
+
+        if (Object.keys(result.data).length === 0) {
+            return res.status(400).json({
+                message: "No fields to update"
+            });
+        }
+
+        // Update only if the task belongs to the logged-in user
+        const updateResult = await prisma.task.updateMany({
+            where: {
+                id,
+                userId: req.user.id
+            },
+            data: result.data
+        });
+
+        if (updateResult.count === 0) {
+            return res.status(404).json({
+                message: "Task not found"
+            });
+        }
+
+        // Retrieve the updated task
+        const updatedTask = await prisma.task.findFirst({
+            where: {
+                id,
+                userId: req.user.id
+            }
+        });
+
+        res.json(updatedTask);
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to update task"
         });
     }
-
-    // Validate incoming update data
-    const validation = updateTaskSchema.safeParse(req.body);
-
-    // Handle validation errors
-    if (!validation.success) {
-        return res.status(400).json({
-            success: false,
-            message: validation.error.issues[0].message
-        });
-    }
-
-    // Get validated update data
-    const { title, description, completed } = validation.data;
-
-    // Update existing task
-    task.title = title ?? task.title;
-    task.description = description ?? task.description;
-    task.completed = completed ?? task.completed;
-
-    // Send response
-    res.status(200).json({
-        success: true,
-        message: "Task updated successfully",
-        data: task
-    });
-
 });
 
-// DELETE - Remove an existing task
-app.delete("/api/tasks/:id", (req, res) => {
+// DELETE a task
+app.delete("/api/tasks/:id", async (req, res) => {
+    try {
+        const id = Number(req.params.id);
 
-    const taskId = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({
+                message: "Invalid task ID"
+            });
+        }
 
-    const taskIndex = tasks.findIndex((t) => t.id === taskId);
+        const result = await prisma.task.deleteMany({
+            where: {
+                id,
+                userId: req.user.id
+            }
+        });
 
-    if (taskIndex === -1) {
-        return res.status(404).json({
-            success: false,
-            message: "Task not found"
+        if (result.count === 0) {
+            return res.status(404).json({
+                message: "Task not found"
+            });
+        }
+
+        res.json({
+            message: "Task deleted successfully"
+        });
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            message: "Failed to delete task"
         });
     }
-
-    const deletedTask = tasks.splice(taskIndex, 1);
-
-    res.status(200).json({
-        success: true,
-        message: "Task deleted successfully",
-        data: deletedTask[0]
-    });
-
 });
-// Handle unknown API routes
+
+// Handle unknown routes
 app.use((req, res) => {
     res.status(404).json({
         success: false,
@@ -211,13 +218,16 @@ app.use((req, res) => {
     });
 });
 
-// Global error handling middleware
+// Global error-handling middleware
 app.use((err, req, res, next) => {
-
     console.error(err.message);
 
     // Handle invalid JSON
-    if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    if (
+        err instanceof SyntaxError &&
+        err.status === 400 &&
+        "body" in err
+    ) {
         return res.status(400).json({
             success: false,
             message: "Invalid JSON format"
@@ -229,8 +239,19 @@ app.use((err, req, res, next) => {
         success: false,
         message: "Internal server error"
     });
-
 });
+
+// Test database connection
+async function testDatabaseConnection() {
+    try {
+        await prisma.$connect();
+        console.log("PostgreSQL connected successfully!");
+    } catch (error) {
+        console.error("Database connection failed:", error);
+    }
+}
+
+testDatabaseConnection();
 
 // Start server
 app.listen(PORT, () => {
