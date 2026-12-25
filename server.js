@@ -1,13 +1,15 @@
-
+const cors = require("cors");
 const express = require("express");
 const { z } = require("zod");
 const prisma = require("./db");
 const authRoutes = require("./authRoutes");
 const authMiddleware = require("./middleware/authMiddleware");
-
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
+app.use(cors({
+    origin: process.env.FRONTEND_URL || "http://localhost:5173"
+}));
 // Global middleware
 app.use(express.json());
 
